@@ -11,44 +11,33 @@ DIAL_MAXW = 32768
 
 
 def solve(data):
-    it = map(int, data.split())
-    try:
-        n = next(it)
-        m = next(it)
-        q = next(it)
-    except StopIteration:
+    nums = list(map(int, data.split()))
+    if not nums:
         return b""
+    n, m, q = nums[0], nums[1], nums[2]
     ans = [-1] * q
     if q == 0:
         return b""
-    adj = [[] for _ in range(n)]
-    maxw = 0
-    if m:
-        left = m
-        for u, v, w in zip(it, it, it):
-            if w > maxw:
-                maxw = w
-            if u != v:
-                adj[u].append((w << SHIFT) | v)
-            left -= 1
-            if left == 0:
-                break
+    qbase = 3 + 3 * m
     if m == 0:
-        i = 0
-        for s, t in zip(it, it):
-            if s == t:
+        pos = qbase
+        for i in range(q):
+            if nums[pos] == nums[pos + 1]:
                 ans[i] = 0
-            i += 1
+            pos += 2
         return ("\n".join(map(str, ans)) + "\n").encode()
 
     # Group queries by source; s == t answers 0 with no search. A bytearray
     # marks distinct targets so the search direction can flip when targets
-    # are fewer than sources.
+    # are far fewer than sources.
     by_source = {}
     seen_t = bytearray(n)
     distinct_t = 0
-    i = 0
-    for s, t in zip(it, it):
+    pos = qbase
+    for i in range(q):
+        s = nums[pos]
+        t = nums[pos + 1]
+        pos += 2
         if s == t:
             ans[i] = 0
         else:
@@ -59,7 +48,14 @@ def solve(data):
             if not seen_t[t]:
                 seen_t[t] = 1
                 distinct_t += 1
-        i += 1
+
+    adj = [[] for _ in range(n)]
+    maxw = 0
+    for u, v, w in zip(nums[3:qbase:3], nums[4:qbase:3], nums[5:qbase:3]):
+        if w > maxw:
+            maxw = w
+        if u != v:
+            adj[u].append((w << SHIFT) | v)
 
     radj = None
 
@@ -71,7 +67,7 @@ def solve(data):
         return r
 
     groups = by_source
-    if distinct_t < len(by_source):
+    if distinct_t * 3 < len(by_source):
         # Fewer distinct targets than sources: search the reversed graph
         # once per target instead of once per source.
         radj = build_radj()
