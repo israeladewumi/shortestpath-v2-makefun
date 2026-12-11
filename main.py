@@ -1,6 +1,5 @@
 import os
 from heapq import heappush, heappop
-from collections import deque
 
 INF = 1 << 62
 SHIFT = 15
@@ -255,6 +254,8 @@ def solve(data):
                             remaining -= 1
                             is_target[v] = 0
         elif maxw == 1:
+            from collections import deque
+
             dq = deque([s])
             while dq and remaining:
                 u = dq.popleft()
@@ -320,32 +321,52 @@ def solve(data):
                 buckets[d & bmask].clear()
         else:
             heap = [s]
-            budget = BIDIR_POP_BUDGET if remaining <= 8 else -1
-            pops = 0
             aborted = False
-            while heap and remaining:
-                key = pop(heap)
-                pops += 1
-                if pops > budget >= 0 and len(heap) > ABORT_HEAP_MIN:
-                    aborted = True
-                    break
-                u = key & MASK
-                if key != dkey[u]:
-                    continue
-                if is_target[u]:
-                    remaining -= 1
-                    is_target[u] = 0
-                    if remaining == 0:
+            if remaining <= 8:
+                pops = 0
+                while heap and remaining:
+                    key = pop(heap)
+                    pops += 1
+                    if pops > BIDIR_POP_BUDGET and len(heap) > ABORT_HEAP_MIN:
+                        aborted = True
                         break
-                base = key - u
-                for e in adj[u]:
-                    nk = base + e
-                    v = nk & MASK
-                    if nk < dkey[v]:
-                        if touched is not None and dkey[v] == INFKEY:
-                            touched.append(v)
-                        dkey[v] = nk
-                        push(heap, nk)
+                    u = key & MASK
+                    if key != dkey[u]:
+                        continue
+                    if is_target[u]:
+                        remaining -= 1
+                        is_target[u] = 0
+                        if remaining == 0:
+                            break
+                    base = key - u
+                    for e in adj[u]:
+                        nk = base + e
+                        v = nk & MASK
+                        if nk < dkey[v]:
+                            if touched is not None and dkey[v] == INFKEY:
+                                touched.append(v)
+                            dkey[v] = nk
+                            push(heap, nk)
+            else:
+                while heap and remaining:
+                    key = pop(heap)
+                    u = key & MASK
+                    if key != dkey[u]:
+                        continue
+                    if is_target[u]:
+                        remaining -= 1
+                        is_target[u] = 0
+                        if remaining == 0:
+                            break
+                    base = key - u
+                    for e in adj[u]:
+                        nk = base + e
+                        v = nk & MASK
+                        if nk < dkey[v]:
+                            if touched is not None and dkey[v] == INFKEY:
+                                touched.append(v)
+                            dkey[v] = nk
+                            push(heap, nk)
             if aborted:
                 if touched is not None:
                     for node in touched:
