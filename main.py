@@ -6,9 +6,9 @@ INF = 1 << 62
 SHIFT = 15
 MASK = (1 << SHIFT) - 1
 INFKEY = INF << SHIFT
-BIDIR_POP_BUDGET = 300
-ABORT_HEAP_MIN = 400
-DIAL_MAXW = 32768
+BIDIR_POP_BUDGET = 200
+ABORT_HEAP_MIN = 200
+DIAL_MAXW = 2048
 DIAL_DICT = False
 
 
@@ -146,6 +146,8 @@ def solve(data):
     dkey = [INFKEY] * n
     dkeyb = None
     is_target = bytearray(n)
+    dag_seen = bytearray(n) if dag_mode else None
+    done01 = bytearray(n) if maxw == 1 else None
     fresh = len(groups) * n <= 2000000
 
     dial_buckets = None
@@ -166,26 +168,60 @@ def solve(data):
         remaining = len(tlist)
         if fresh:
             dkey = [INFKEY] * n
+            if done01 is not None:
+                done01 = bytearray(n)
             touched = None
         else:
             touched = [s]
         dkey[s] = s
 
         if dag_mode:
+            # Collect the reachable set first: when it is sparse inside the
+            # topological span, relaxing only reachable nodes in topo order
+            # beats scanning the whole span; when dense, the scan wins.
+            seen = dag_seen
+            reach_list = [s]
+            seen[s] = 1
+            stack = [s]
+            while stack:
+                u = stack.pop()
+                for e in adj[u]:
+                    v = e & MASK
+                    if not seen[v]:
+                        seen[v] = 1
+                        reach_list.append(v)
+                        stack.append(v)
             if dag_mode == 1:
+                first = s
                 last = max(tlist)
-                scan = range(s, last + 1)
-                nodes = scan
+                span = last - first + 1
+                if len(reach_list) * 2 > span:
+                    nodes = range(first, last + 1)
+                else:
+                    reach_list.sort()
+                    nodes = reach_list
             elif dag_mode == 2:
+                first = s
                 last = min(tlist)
-                nodes = range(s, last - 1, -1)
+                span = first - last + 1
+                if len(reach_list) * 2 > span:
+                    nodes = range(first, last - 1, -1)
+                else:
+                    reach_list.sort(reverse=True)
+                    nodes = reach_list
             else:
+                first = topo_pos[s]
                 last = 0
                 for t in tlist:
                     p = topo_pos[t]
                     if p > last:
                         last = p
-                nodes = [topo[idx] for idx in range(topo_pos[s], last + 1)]
+                span = last - first + 1
+                if len(reach_list) * 2 > span:
+                    nodes = [topo[idx] for idx in range(first, last + 1)]
+                else:
+                    reach_list.sort(key=topo_pos.__getitem__)
+                    nodes = reach_list
             for u in nodes:
                 k = dkey[u]
                 if k == INFKEY:
@@ -203,6 +239,8 @@ def solve(data):
                         if touched is not None and dkey[v] == INFKEY:
                             touched.append(v)
                         dkey[v] = nk
+            for v in reach_list:
+                seen[v] = 0
         elif maxw == 0:
             stack = [s]
             while stack and remaining:
@@ -221,6 +259,9 @@ def solve(data):
             dq = deque([s])
             while dq and remaining:
                 u = dq.popleft()
+                if done01[u]:
+                    continue
+                done01[u] = 1
                 if is_target[u]:
                     # First pop settles u (deque order is non-decreasing in
                     # distance); a duplicate pop finds the mark cleared.
@@ -361,8 +402,13 @@ def solve(data):
             if k != INFKEY:
                 ans[qi] = k >> SHIFT
         if touched is not None:
-            for node in touched:
-                dkey[node] = INFKEY
+            if done01 is not None:
+                for node in touched:
+                    dkey[node] = INFKEY
+                    done01[node] = 0
+            else:
+                for node in touched:
+                    dkey[node] = INFKEY
         for t in tlist:
             is_target[t] = 0
 
