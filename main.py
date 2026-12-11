@@ -350,8 +350,7 @@ def bidirectional(s, t, adj, radj, dkeyf, dkeyb, setf, setb, push, pop):
     return mu if mu != INF else -1
 
 
-def if __name__ == "__main__":
-    main():
+def main():
     names = os.listdir("/input")
     name = None
     for x in names:
@@ -374,4 +373,5 @@ def if __name__ == "__main__":
     os._exit(0)
 
 
-main()
+if __name__ == "__main__":
+    main()
