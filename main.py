@@ -6,8 +6,25 @@ INF = 1 << 62
 SHIFT = 15
 MASK = (1 << SHIFT) - 1
 INFKEY = INF << SHIFT
-BIDIR_POP_BUDGET = 700
+BIDIR_POP_BUDGET = 300
 DIAL_MAXW = 32768
+
+
+def render(ans):
+    # Repeated answers (few distinct values) render faster through a cache;
+    # a small sample decides which path to take.
+    if len(set(ans[:2000])) < 100:
+        cache = {}
+        parts = []
+        ap = parts.append
+        for x in ans:
+            s = cache.get(x)
+            if s is None:
+                s = str(x)
+                cache[x] = s
+            ap(s)
+        return ("\n".join(parts) + "\n").encode()
+    return ("\n".join(map(str, ans)) + "\n").encode()
 
 
 def solve(data):
@@ -25,14 +42,10 @@ def solve(data):
             if nums[pos] == nums[pos + 1]:
                 ans[i] = 0
             pos += 2
-        return ("\n".join(map(str, ans)) + "\n").encode()
+        return render(ans)
 
-    # Group queries by source; s == t answers 0 with no search. A bytearray
-    # marks distinct targets so the search direction can flip when targets
-    # are far fewer than sources.
+    # Group queries by source; s == t answers 0 with no search.
     by_source = {}
-    seen_t = bytearray(n)
-    distinct_t = 0
     pos = qbase
     for i in range(q):
         s = nums[pos]
@@ -45,10 +58,9 @@ def solve(data):
                 by_source[s].append((t, i))
             except KeyError:
                 by_source[s] = [(t, i)]
-            if not seen_t[t]:
-                seen_t[t] = 1
-                distinct_t += 1
 
+    # Packed adjacency: each edge is one int, (weight << SHIFT) | target.
+    # Self-loops never improve a distance with non-negative weights.
     adj = [[] for _ in range(n)]
     maxw = 0
     for u, v, w in zip(nums[3:qbase:3], nums[4:qbase:3], nums[5:qbase:3]):
@@ -66,33 +78,62 @@ def solve(data):
                 r[e & MASK].append((e & ~MASK) | u)
         return r
 
+    # Search direction: with far fewer distinct targets than sources, one
+    # reversed search per target beats one forward search per source. The
+    # distinct-target count comes from a C-speed set over the query slice
+    # (s == t targets included, which only makes the flip more conservative).
     groups = by_source
-    if distinct_t * 3 < len(by_source):
-        # Fewer distinct targets than sources: search the reversed graph
-        # once per target instead of once per source.
-        radj = build_radj()
-        by_target = {}
-        for s, lst in by_source.items():
-            for t, qi in lst:
-                try:
-                    by_target[t].append((s, qi))
-                except KeyError:
-                    by_target[t] = [(s, qi)]
-        groups = by_target
-        adj, radj = radj, adj
+    if len(by_source) >= 32:
+        distinct_t = len(set(nums[qbase + 1::2]))
+        if distinct_t * 3 < len(by_source):
+            radj = build_radj()
+            by_target = {}
+            for s, lst in by_source.items():
+                for t, qi in lst:
+                    try:
+                        by_target[t].append((s, qi))
+                    except KeyError:
+                        by_target[t] = [(s, qi)]
+            groups = by_target
+            adj, radj = radj, adj
+
+    # A DAG admits exact shortest paths by dynamic programming in
+    # topological order: no heap, one relaxation pass per source. Kahn's
+    # algorithm either produces the order or proves a cycle exists; on
+    # cyclic graphs it stops after the acyclic prefix.
+    topo = None
+    topo_pos = None
+    if m >= 2000:
+        indeg = [0] * n
+        for lst in adj:
+            for e in lst:
+                indeg[e & MASK] += 1
+        stack = [u for u in range(n) if indeg[u] == 0]
+        order = []
+        while stack:
+            u = stack.pop()
+            order.append(u)
+            for e in adj[u]:
+                v = e & MASK
+                indeg[v] -= 1
+                if indeg[v] == 0:
+                    stack.append(v)
+        if len(order) == n:
+            topo = order
+            topo_pos = [0] * n
+            for idx, u in enumerate(order):
+                topo_pos[u] = idx
 
     push = heappush
     pop = heappop
     dkey = [INFKEY] * n
     dkeyb = None
-    settled = bytearray(n)
-    settledb = None
     is_target = bytearray(n)
     fresh = len(groups) * n <= 2000000
 
     dial_buckets = None
     dial_mask = 0
-    if 2 <= maxw <= DIAL_MAXW:
+    if topo is None and 2 <= maxw <= DIAL_MAXW:
         wsize = 1
         while wsize <= maxw:
             wsize <<= 1
@@ -108,24 +149,42 @@ def solve(data):
         remaining = len(tlist)
         if fresh:
             dkey = [INFKEY] * n
-            settled = bytearray(n)
             touched = None
         else:
             touched = [s]
         dkey[s] = s
 
-        if maxw == 0:
+        if topo is not None:
+            last = 0
+            for t in tlist:
+                p = topo_pos[t]
+                if p > last:
+                    last = p
+            for idx in range(topo_pos[s], last + 1):
+                u = topo[idx]
+                k = dkey[u]
+                if k == INFKEY:
+                    continue
+                if is_target[u]:
+                    remaining -= 1
+                    is_target[u] = 0
+                    if remaining == 0:
+                        break
+                base = k - u
+                for e in adj[u]:
+                    nk = base + e
+                    v = nk & MASK
+                    if nk < dkey[v]:
+                        if touched is not None and dkey[v] == INFKEY:
+                            touched.append(v)
+                        dkey[v] = nk
+        elif maxw == 0:
             stack = [s]
-            settled[s] = 1
-            if is_target[s]:
-                remaining -= 1
-                is_target[s] = 0
             while stack and remaining:
                 u = stack.pop()
                 for e in adj[u]:
                     v = e & MASK
-                    if not settled[v]:
-                        settled[v] = 1
+                    if dkey[v] == INFKEY:
                         dkey[v] = v
                         if touched is not None:
                             touched.append(v)
@@ -137,10 +196,9 @@ def solve(data):
             dq = deque([s])
             while dq and remaining:
                 u = dq.popleft()
-                if settled[u]:
-                    continue
-                settled[u] = 1
                 if is_target[u]:
+                    # First pop settles u (deque order is non-decreasing in
+                    # distance); a duplicate pop finds the mark cleared.
                     remaining -= 1
                     is_target[u] = 0
                     if remaining == 0:
@@ -168,10 +226,10 @@ def solve(data):
                 b = buckets[d & bmask]
                 cur_bucket = b
                 base = d << SHIFT
+                dshift = base
                 for u in b:
-                    if settled[u]:
+                    if dkey[u] != (dshift | u):
                         continue
-                    settled[u] = 1
                     if is_target[u]:
                         remaining -= 1
                         is_target[u] = 0
@@ -196,23 +254,6 @@ def solve(data):
             for d in bheap:
                 buckets[d & bmask].clear()
         else:
-            single = remaining == 1
-            if single and n >= 2000:
-                if radj is None:
-                    radj = build_radj()
-                if dkeyb is None:
-                    dkeyb = [INFKEY] * n
-                    settledb = bytearray(n)
-                t = tlist[0]
-                is_target[t] = 0
-                dist = bidirectional(s, t, adj, radj, dkey, dkeyb, settled, settledb, push, pop)
-                for _t, qi in queries:
-                    ans[qi] = dist
-                if touched is not None:
-                    for node in touched:
-                        dkey[node] = INFKEY
-                        settled[node] = 0
-                continue
             heap = [s]
             budget = BIDIR_POP_BUDGET if remaining <= 8 else -1
             pops = 0
@@ -224,9 +265,8 @@ def solve(data):
                     aborted = True
                     break
                 u = key & MASK
-                if settled[u]:
+                if key != dkey[u]:
                     continue
-                settled[u] = 1
                 if is_target[u]:
                     remaining -= 1
                     is_target[u] = 0
@@ -245,20 +285,17 @@ def solve(data):
                 if touched is not None:
                     for node in touched:
                         dkey[node] = INFKEY
-                        settled[node] = 0
                 else:
                     dkey = [INFKEY] * n
-                    settled = bytearray(n)
                 for t in tlist:
                     is_target[t] = 0
                 if radj is None:
                     radj = build_radj()
                 if dkeyb is None:
                     dkeyb = [INFKEY] * n
-                    settledb = bytearray(n)
                 found = {}
                 for t in tlist:
-                    found[t] = bidirectional(s, t, adj, radj, dkey, dkeyb, settled, settledb, push, pop)
+                    found[t] = bidirectional(s, t, adj, radj, dkey, dkeyb, push, pop)
                 for t, qi in queries:
                     ans[qi] = found[t]
                 continue
@@ -269,14 +306,13 @@ def solve(data):
         if touched is not None:
             for node in touched:
                 dkey[node] = INFKEY
-                settled[node] = 0
         for t in tlist:
             is_target[t] = 0
 
-    return ("\n".join(map(str, ans)) + "\n").encode()
+    return render(ans)
 
 
-def bidirectional(s, t, adj, radj, dkeyf, dkeyb, setf, setb, push, pop):
+def bidirectional(s, t, adj, radj, dkeyf, dkeyb, push, pop):
     tf = [s]
     tb = [t]
     dkeyf[s] = s
@@ -290,9 +326,8 @@ def bidirectional(s, t, adj, radj, dkeyf, dkeyb, setf, setb, push, pop):
         if (hf[0] >> SHIFT) <= (hb[0] >> SHIFT):
             key = pop(hf)
             u = key & MASK
-            if setf[u]:
+            if key != dkeyf[u]:
                 continue
-            setf[u] = 1
             kb = dkeyb[u]
             if kb != INFKEY:
                 cand = (key >> SHIFT) + (kb >> SHIFT)
@@ -315,9 +350,8 @@ def bidirectional(s, t, adj, radj, dkeyf, dkeyb, setf, setb, push, pop):
         else:
             key = pop(hb)
             u = key & MASK
-            if setb[u]:
+            if key != dkeyb[u]:
                 continue
-            setb[u] = 1
             kf = dkeyf[u]
             if kf != INFKEY:
                 cand = (key >> SHIFT) + (kf >> SHIFT)
@@ -339,10 +373,8 @@ def bidirectional(s, t, adj, radj, dkeyf, dkeyb, setf, setb, push, pop):
                             mu = cand
     for v in tf:
         dkeyf[v] = INFKEY
-        setf[v] = 0
     for v in tb:
         dkeyb[v] = INFKEY
-        setb[v] = 0
     return mu if mu != INF else -1
 
 
