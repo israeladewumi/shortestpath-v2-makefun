@@ -9,7 +9,6 @@ INFKEY = INF << SHIFT
 BIDIR_POP_BUDGET = 200
 ABORT_HEAP_MIN = 200
 DIAL_MAXW = 2048
-DIAL_DICT = False
 
 
 def render(ans):
@@ -281,38 +280,6 @@ def solve(data):
                             dq.appendleft(v)
                         else:
                             dq.append(v)
-        elif dial_buckets is not None and DIAL_DICT:
-            buckets = {0: [s]}
-            buckets_get = buckets.get
-            bheap = [0]
-            while bheap and remaining:
-                d = pop(bheap)
-                bucket = buckets.pop(d, None)
-                if not bucket:
-                    continue
-                dshift = d << SHIFT
-                for u in bucket:
-                    if dkey[u] != (dshift | u):
-                        continue
-                    if is_target[u]:
-                        remaining -= 1
-                        is_target[u] = 0
-                        if remaining == 0:
-                            break
-                    for e in adj[u]:
-                        nk = dshift + e
-                        v = nk & MASK
-                        if nk < dkey[v]:
-                            if touched is not None and dkey[v] == INFKEY:
-                                touched.append(v)
-                            dkey[v] = nk
-                            nd = nk >> SHIFT
-                            b = buckets_get(nd)
-                            if b is None:
-                                buckets[nd] = [v]
-                                push(bheap, nd)
-                            else:
-                                b.append(v)
         elif dial_buckets is not None:
             buckets = dial_buckets
             bmask = dial_mask
@@ -426,7 +393,9 @@ def bidirectional(s, t, adj, radj, dkeyf, dkeyb, push, pop):
     while hf and hb:
         if (hf[0] >> SHIFT) + (hb[0] >> SHIFT) >= mu:
             break
-        if (hf[0] >> SHIFT) <= (hb[0] >> SHIFT):
+        # Expand the smaller frontier: the stop rule above stays valid for
+        # any expansion order, and balanced frontiers meet sooner.
+        if len(hf) <= len(hb):
             key = pop(hf)
             u = key & MASK
             if key != dkeyf[u]:
