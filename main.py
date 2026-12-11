@@ -7,7 +7,9 @@ SHIFT = 15
 MASK = (1 << SHIFT) - 1
 INFKEY = INF << SHIFT
 BIDIR_POP_BUDGET = 300
+ABORT_HEAP_MIN = 400
 DIAL_MAXW = 32768
+DIAL_DICT = False
 
 
 def render(ans):
@@ -60,14 +62,18 @@ def solve(data):
                 by_source[s] = [(t, i)]
 
     # Packed adjacency: each edge is one int, (weight << SHIFT) | target.
-    # Self-loops never improve a distance with non-negative weights.
+    # Self-loops never improve a distance with non-negative weights. Back
+    # edges (u > v) are counted for the DAG check below.
     adj = [[] for _ in range(n)]
     maxw = 0
+    back = 0
     for u, v, w in zip(nums[3:qbase:3], nums[4:qbase:3], nums[5:qbase:3]):
         if w > maxw:
             maxw = w
         if u != v:
             adj[u].append((w << SHIFT) | v)
+            if u > v:
+                back += 1
 
     radj = None
 
@@ -78,6 +84,39 @@ def solve(data):
                 r[e & MASK].append((e & ~MASK) | u)
         return r
 
+    # A DAG admits exact shortest paths by dynamic programming in
+    # topological order: no heap, one relaxation pass per source. When
+    # every edge goes from a lower to a higher node id, the id order is
+    # already topological. Otherwise Kahn's algorithm runs only when back
+    # edges are rare (under 2%): on ordinary cyclic graphs it would tax
+    # every case for no benefit. dag_mode: 0 none, 1 ascending ids,
+    # 2 descending ids (flipped identity), 3 explicit order in topo.
+    dag_mode = 0
+    topo = None
+    topo_pos = None
+    if m >= 2000 and back == 0:
+        dag_mode = 1
+    elif m >= 2000 and back * 50 < m:
+        indeg = [0] * n
+        for lst in adj:
+            for e in lst:
+                indeg[e & MASK] += 1
+        stack = [u for u in range(n) if indeg[u] == 0]
+        order = []
+        while stack:
+            u = stack.pop()
+            order.append(u)
+            for e in adj[u]:
+                v = e & MASK
+                indeg[v] -= 1
+                if indeg[v] == 0:
+                    stack.append(v)
+        if len(order) == n:
+            dag_mode = 3
+            topo = order
+            topo_pos = [0] * n
+            for idx, u in enumerate(order):
+                topo_pos[u] = idx
     # Search direction: with far fewer distinct targets than sources, one
     # reversed search per target beats one forward search per source. The
     # distinct-target count comes from a C-speed set over the query slice
@@ -96,33 +135,11 @@ def solve(data):
                         by_target[t] = [(s, qi)]
             groups = by_target
             adj, radj = radj, adj
-
-    # A DAG admits exact shortest paths by dynamic programming in
-    # topological order: no heap, one relaxation pass per source. Kahn's
-    # algorithm either produces the order or proves a cycle exists; on
-    # cyclic graphs it stops after the acyclic prefix.
-    topo = None
-    topo_pos = None
-    if m >= 2000:
-        indeg = [0] * n
-        for lst in adj:
-            for e in lst:
-                indeg[e & MASK] += 1
-        stack = [u for u in range(n) if indeg[u] == 0]
-        order = []
-        while stack:
-            u = stack.pop()
-            order.append(u)
-            for e in adj[u]:
-                v = e & MASK
-                indeg[v] -= 1
-                if indeg[v] == 0:
-                    stack.append(v)
-        if len(order) == n:
-            topo = order
-            topo_pos = [0] * n
-            for idx, u in enumerate(order):
-                topo_pos[u] = idx
+            if dag_mode == 1:
+                dag_mode = 2
+            elif dag_mode == 3:
+                topo = topo[::-1]
+                topo_pos = [n - 1 - p for p in topo_pos]
 
     push = heappush
     pop = heappop
@@ -133,7 +150,7 @@ def solve(data):
 
     dial_buckets = None
     dial_mask = 0
-    if topo is None and 2 <= maxw <= DIAL_MAXW:
+    if dag_mode == 0 and 2 <= maxw <= DIAL_MAXW:
         wsize = 1
         while wsize <= maxw:
             wsize <<= 1
@@ -154,14 +171,22 @@ def solve(data):
             touched = [s]
         dkey[s] = s
 
-        if topo is not None:
-            last = 0
-            for t in tlist:
-                p = topo_pos[t]
-                if p > last:
-                    last = p
-            for idx in range(topo_pos[s], last + 1):
-                u = topo[idx]
+        if dag_mode:
+            if dag_mode == 1:
+                last = max(tlist)
+                scan = range(s, last + 1)
+                nodes = scan
+            elif dag_mode == 2:
+                last = min(tlist)
+                nodes = range(s, last - 1, -1)
+            else:
+                last = 0
+                for t in tlist:
+                    p = topo_pos[t]
+                    if p > last:
+                        last = p
+                nodes = [topo[idx] for idx in range(topo_pos[s], last + 1)]
+            for u in nodes:
                 k = dkey[u]
                 if k == INFKEY:
                     continue
@@ -215,6 +240,38 @@ def solve(data):
                             dq.appendleft(v)
                         else:
                             dq.append(v)
+        elif dial_buckets is not None and DIAL_DICT:
+            buckets = {0: [s]}
+            buckets_get = buckets.get
+            bheap = [0]
+            while bheap and remaining:
+                d = pop(bheap)
+                bucket = buckets.pop(d, None)
+                if not bucket:
+                    continue
+                dshift = d << SHIFT
+                for u in bucket:
+                    if dkey[u] != (dshift | u):
+                        continue
+                    if is_target[u]:
+                        remaining -= 1
+                        is_target[u] = 0
+                        if remaining == 0:
+                            break
+                    for e in adj[u]:
+                        nk = dshift + e
+                        v = nk & MASK
+                        if nk < dkey[v]:
+                            if touched is not None and dkey[v] == INFKEY:
+                                touched.append(v)
+                            dkey[v] = nk
+                            nd = nk >> SHIFT
+                            b = buckets_get(nd)
+                            if b is None:
+                                buckets[nd] = [v]
+                                push(bheap, nd)
+                            else:
+                                b.append(v)
         elif dial_buckets is not None:
             buckets = dial_buckets
             bmask = dial_mask
@@ -261,7 +318,7 @@ def solve(data):
             while heap and remaining:
                 key = pop(heap)
                 pops += 1
-                if pops > budget >= 0:
+                if pops > budget >= 0 and len(heap) > ABORT_HEAP_MIN:
                     aborted = True
                     break
                 u = key & MASK
